@@ -1,0 +1,4 @@
+*.ipa
+*.dylib
+__pycache__/
+*.pyc

@@ -1,0 +1,21 @@
+name: Build TownshipMod.dylib (iOS arm64)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'TownshipMod.mm'
+      - 'Makefile'
+
+jobs:
+  build:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile arm64 dylib
+        run: make
+      - name: Upload TownshipMod.dylib
+        uses: actions/upload-artifact@v4
+        with:
+          name: TownshipMod-dylib
+          path: TownshipMod.dylib
