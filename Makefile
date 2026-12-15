@@ -11,7 +11,9 @@ CFLAGS = -arch arm64 \
          -dynamiclib \
          -install_name @rpath/$(TARGET_DYLIB) \
          -framework UIKit \
-         -framework Foundation
+         -framework Foundation \
+         -framework CoreGraphics \
+         -framework QuartzCore
 
 all: $(TARGET_DYLIB)
 
