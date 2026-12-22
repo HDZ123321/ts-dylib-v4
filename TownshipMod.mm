@@ -1,11 +1,12 @@
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
 #import <mach-o/dyld.h>
+#import <mach-o/loader.h>
 #import <stdint.h>
 
 // ============================================================================
 // Township (梦想城镇) v41.0.0 (com.playrix.township-ios)
-// Non-Jailbreak Floating Mod Menu with Live Feature Toggles (v3.0)
+// Non-Jailbreak Floating Mod Menu with Live Feature Toggles (v3.1)
 //
 // Target Mach-O: Payload/t.app/t (arm64, base 0x100000000)
 //   GameInfo::Instance()                  : 0x107CE5958
@@ -15,10 +16,12 @@
 //   GameInfo::GetLevel(gameInfo)          : 0x1033D1D34
 //   Shared Toggle Flag Table (__DATA BSS) : 0x107D36000
 //
-// Architecture:
-//   patch_and_inject.py --toggleable installs ARM64 trampolines at 0x106D44100
-//   that branch on the 1-byte flags at 0x107D36000..0x107D36005.
-//   This dylib only reads/writes __DATA (zero vm_protect, 100% non-JB safe).
+// v3.1 fixes:
+//   - Locate main executable slide via MH_EXECUTE header instead of blind idx 0
+//   - Default gameplay cheats OFF on first boot (only anti-tamper/AC bypass ON)
+//     so initial resource downloads & tutorial init are never interfered with
+//   - Flag #5 now hooks real IsPiratedCheck (0x1034D4D1C), IsJailbrokenOrPirated
+//     (0x1034D4CF0), and AntiCheatReport (0x10326BCE0)
 // ============================================================================
 
 static constexpr uintptr_t kVA_GameInfo    = 0x107CE5958ULL;
@@ -34,7 +37,7 @@ enum TSFlagIndex : NSInteger {
     kFlagSpendEventAdd = 2, // 活动/赛舟/通行证币反加
     kFlagBarnProdNoDec = 3, // 仓库商品/农作物消耗不减
     kFlagBarnMatNoDec  = 4, // 建材/扩地/矿井工具消耗不减
-    kFlagMuteAntiCheat = 5, // 屏蔽反作弊日志上报
+    kFlagBypassAC      = 5, // 绕过重签/盗版检测 & 屏蔽反作弊上报
     kFlagCount         = 6,
 };
 
@@ -46,6 +49,14 @@ static inline uintptr_t MainImageSlide(void) {
     static uintptr_t slide = 0;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
+        uint32_t count = _dyld_image_count();
+        for (uint32_t i = 0; i < count; i++) {
+            const struct mach_header *mh = _dyld_get_image_header(i);
+            if (mh && mh->filetype == MH_EXECUTE) {
+                slide = (uintptr_t)_dyld_get_image_vmaddr_slide(i);
+                return;
+            }
+        }
         slide = (uintptr_t)_dyld_get_image_vmaddr_slide(0);
     });
     return slide;
@@ -120,7 +131,7 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
 }
 
 - (NSString *)defaultsKeyForFlag:(NSInteger)idx {
-    return [NSString stringWithFormat:@"tsmod_v3_flag_%ld", (long)idx];
+    return [NSString stringWithFormat:@"tsmod_v31_flag_%ld", (long)idx];
 }
 
 - (void)setFlag:(NSInteger)idx enabled:(BOOL)enabled persist:(BOOL)persist {
@@ -137,7 +148,8 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     NSString *k = [self defaultsKeyForFlag:idx];
     if ([ud objectForKey:k] == nil) {
-        return YES; // First launch defaults to ON
+        // First launch: only anti-tamper & anti-cheat bypass is ON by default
+        return (idx == kFlagBypassAC);
     }
     return [ud boolForKey:k];
 }
@@ -236,7 +248,7 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
     [panel addSubview:header];
 
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(14, 10, w - 54, 22)];
-    title.text = @"Township 41.0.0 Mod v3";
+    title.text = @"Township 41.0.0 Mod v3.1";
     title.textColor = [UIColor whiteColor];
     title.font = [UIFont boldSystemFontOfSize:15];
     [header addSubview:title];
@@ -271,7 +283,7 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
         @{@"t": @"活动/赛舟/通行证反加", @"d": @"Event / Regata / SP 消费反加",    @"i": @(kFlagSpendEventAdd)},
         @{@"t": @"仓库商品消耗不减",     @"d": @"农作物/工厂产品只增不减",         @"i": @(kFlagBarnProdNoDec)},
         @{@"t": @"建筑与扩地材料不减",   @"d": @"砖/玻璃/钉/锤/油漆等不扣",        @"i": @(kFlagBarnMatNoDec)},
-        @{@"t": @"屏蔽反作弊日志上报",   @"d": @"阻断 AntiCheatLogService",        @"i": @(kFlagMuteAntiCheat)},
+        @{@"t": @"绕过重签检测与反作弊", @"d": @"过 SC_Info/签名检测 + 阻断上报",  @"i": @(kFlagBypassAC)},
     ];
 
     [self.switches removeAllObjects];
@@ -312,7 +324,7 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
                                        color:[UIColor colorWithRed:0.14 green:0.55 blue:0.36 alpha:1.0]
                                       action:@selector(onAllTogglesOn)]];
     [tp addSubview:[self makeButtonWithFrame:CGRectMake(14 + halfW + 8, rowY + 4, halfW, 32)
-                                       title:@"一键全关 (All OFF)"
+                                       title:@"仅保留防检测 (Safe)"
                                        color:[UIColor colorWithRed:0.62 green:0.22 blue:0.22 alpha:1.0]
                                       action:@selector(onAllTogglesOff)]];
     self.togglesPage = tp;
@@ -421,7 +433,7 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
     toast.textColor = [UIColor colorWithRed:1.0 green:0.86 blue:0.40 alpha:1.0];
     toast.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightMedium];
     toast.textAlignment = NSTextAlignmentCenter;
-    toast.text = @"Ready (Non-JB Live Toggles)";
+    toast.text = @"v3.1 Ready | Anti-Tamper Bypass ON";
     self.toastLabel = toast;
     [panel addSubview:toast];
 
@@ -455,10 +467,11 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
 
 - (void)onAllTogglesOff {
     for (UISwitch *sw in self.switches) {
-        [sw setOn:NO animated:YES];
-        [self setFlag:sw.tag enabled:NO persist:YES];
+        BOOL keep = (sw.tag == kFlagBypassAC);
+        [sw setOn:keep animated:YES];
+        [self setFlag:sw.tag enabled:keep persist:YES];
     }
-    [self showToast:@"All Features -> OFF"];
+    [self showToast:@"Cheats OFF (Anti-Tamper ON)"];
 }
 
 - (BOOL)textFieldShouldReturn:(UITextField *)textField {
@@ -575,7 +588,7 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
 
 __attribute__((constructor))
 static void TownshipModEntry(void) {
-    // Restore persisted switch states immediately before gameplay starts
+    // Restore persisted switch states immediately before gameplay/checks start
     [[TSModMenuController shared] restoreSavedFlags];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
