@@ -6,7 +6,7 @@
 
 // ============================================================================
 // Township (梦想城镇) v41.0.0 (com.playrix.township-ios)
-// Non-Jailbreak Floating Mod Menu with Live Feature Toggles (v3.1)
+// Non-Jailbreak Floating Mod Menu with Live Feature Toggles (v4.0)
 //
 // Target Mach-O: Payload/t.app/t (arm64, base 0x100000000)
 //   GameInfo::Instance()                  : 0x107CE5958
@@ -14,14 +14,7 @@
 //   DataMap::GetInt(map, key, defaultVal) : 0x1020B225C
 //   DataMap::SetInt(map, key, value)      : 0x1020B2ECC
 //   GameInfo::GetLevel(gameInfo)          : 0x1033D1D34
-//   Shared Toggle Flag Table (__DATA BSS) : 0x107D36000
-//
-// v3.1 fixes:
-//   - Locate main executable slide via MH_EXECUTE header instead of blind idx 0
-//   - Default gameplay cheats OFF on first boot (only anti-tamper/AC bypass ON)
-//     so initial resource downloads & tutorial init are never interfered with
-//   - Flag #5 now hooks real IsPiratedCheck (0x1034D4D1C), IsJailbrokenOrPirated
-//     (0x1034D4CF0), and AntiCheatReport (0x10326BCE0)
+//   Shared Toggle Flag Table (__DATA BSS) : 0x107D36000 (9 bytes)
 // ============================================================================
 
 static constexpr uintptr_t kVA_GameInfo    = 0x107CE5958ULL;
@@ -37,8 +30,11 @@ enum TSFlagIndex : NSInteger {
     kFlagSpendEventAdd = 2, // 活动/赛舟/通行证币反加
     kFlagBarnProdNoDec = 3, // 仓库商品/农作物消耗不减
     kFlagBarnMatNoDec  = 4, // 建材/扩地/矿井工具消耗不减
-    kFlagBypassAC      = 5, // 绕过重签/盗版检测 & 屏蔽反作弊上报
-    kFlagCount         = 6,
+    kFlagBypassAC      = 5, // 屏蔽反作弊日志上报
+    kFlagUnlimBarn     = 6, // 无限仓库容量 (9,999,999)
+    kFlagInfLives      = 7, // 三消/小游戏体力不减
+    kFlagGain10x       = 8, // 金币与绿钞获取 10 倍
+    kFlagCount         = 9,
 };
 
 using FnGetInt   = int64_t (*)(void *map, const char *key, int64_t defaultVal);
@@ -97,7 +93,7 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
 }
 
 // ============================================================================
-// Floating Mod Menu UI (2 Tabs: Live Feature Toggles + Resource Editor)
+// Floating Mod Menu UI (3 Tabs: Toggles + Resources + Quick Kits)
 // ============================================================================
 
 @interface TSModMenuController : NSObject <UITextFieldDelegate>
@@ -106,6 +102,7 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
 @property (nonatomic, strong) UISegmentedControl *tabControl;
 @property (nonatomic, strong) UIView *togglesPage;
 @property (nonatomic, strong) UIView *resourcesPage;
+@property (nonatomic, strong) UIView *kitsPage;
 @property (nonatomic, strong) NSMutableArray<UISwitch *> *switches;
 @property (nonatomic, strong) UILabel *statusLabel;
 @property (nonatomic, strong) UILabel *toastLabel;
@@ -131,7 +128,7 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
 }
 
 - (NSString *)defaultsKeyForFlag:(NSInteger)idx {
-    return [NSString stringWithFormat:@"tsmod_v31_flag_%ld", (long)idx];
+    return [NSString stringWithFormat:@"tsmod_v40_flag_%ld", (long)idx];
 }
 
 - (void)setFlag:(NSInteger)idx enabled:(BOOL)enabled persist:(BOOL)persist {
@@ -148,7 +145,7 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
     NSUserDefaults *ud = [NSUserDefaults standardUserDefaults];
     NSString *k = [self defaultsKeyForFlag:idx];
     if ([ud objectForKey:k] == nil) {
-        // First launch: only anti-tamper & anti-cheat bypass is ON by default
+        // Safe default boot: only anti-cheat telemetry mute ON initially
         return (idx == kFlagBypassAC);
     }
     return [ud boolForKey:k];
@@ -192,7 +189,6 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
         }
         if (self.floatButton.superview) return;
 
-        // Draggable edge-snapping floating button
         UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
         btn.frame = CGRectMake(14, 110, 48, 48);
         btn.backgroundColor = [UIColor colorWithRed:0.10 green:0.54 blue:0.94 alpha:0.92];
@@ -229,10 +225,10 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
 }
 
 - (void)buildPanelInWindow:(UIWindow *)win {
-    CGFloat w = 324, h = 468;
+    CGFloat w = 330, h = 486;
     CGFloat x = (win.bounds.size.width - w) * 0.5;
     CGFloat y = (win.bounds.size.height - h) * 0.5;
-    if (y < 36) y = 36;
+    if (y < 32) y = 32;
 
     UIView *panel = [[UIView alloc] initWithFrame:CGRectMake(x, y, w, h)];
     panel.backgroundColor = [UIColor colorWithWhite:0.08 alpha:0.95];
@@ -241,14 +237,14 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
     panel.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.22].CGColor;
     panel.hidden = YES;
 
-    // Header (draggable)
+    // Draggable header
     UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, w, 40)];
     UIPanGestureRecognizer *panelPan = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(handlePanelPan:)];
     [header addGestureRecognizer:panelPan];
     [panel addSubview:header];
 
     UILabel *title = [[UILabel alloc] initWithFrame:CGRectMake(14, 10, w - 54, 22)];
-    title.text = @"Township 41.0.0 Mod v3.1";
+    title.text = @"Township 41.0.0 Mod v4.0";
     title.textColor = [UIColor whiteColor];
     title.font = [UIFont boldSystemFontOfSize:15];
     [header addSubview:title];
@@ -261,52 +257,62 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
     [closeBtn addTarget:self action:@selector(togglePanel) forControlEvents:UIControlEventTouchUpInside];
     [header addSubview:closeBtn];
 
-    // Top tab switcher
-    UISegmentedControl *tabs = [[UISegmentedControl alloc] initWithItems:@[@"功能开关 (Toggles)", @"数值修改 (Resources)"]];
+    // 3-Tab switcher
+    UISegmentedControl *tabs = [[UISegmentedControl alloc] initWithItems:@[@"功能开关", @"数值修改", @"快捷补给"]];
     tabs.frame = CGRectMake(14, 42, w - 28, 30);
     tabs.selectedSegmentIndex = 0;
     if (@available(iOS 13.0, *)) {
         tabs.selectedSegmentTintColor = [UIColor colorWithRed:0.14 green:0.50 blue:0.88 alpha:1.0];
     }
-    [tabs setTitleTextAttributes:@{NSForegroundColorAttributeName: [UIColor whiteColor]} forState:UIControlStateNormal];
+    [tabs setTitleTextAttributes:@{NSForegroundColorAttributeName: [UIColor whiteColor],
+                                   NSFontAttributeName: [UIFont boldSystemFontOfSize:12]}
+                        forState:UIControlStateNormal];
     [tabs addTarget:self action:@selector(onTabChanged:) forControlEvents:UIControlEventValueChanged];
     self.tabControl = tabs;
     [panel addSubview:tabs];
 
     CGRect pageFrame = CGRectMake(0, 78, w, h - 108);
+    CGFloat halfW = (w - 28 - 8) / 2.0;
 
-    // ================= Page 1: Feature Toggles =================
+    // ================= Page 1: Scrollable 9 Feature Toggles =================
     UIView *tp = [[UIView alloc] initWithFrame:pageFrame];
+    UIScrollView *scroll = [[UIScrollView alloc] initWithFrame:CGRectMake(0, 0, w, pageFrame.size.height - 42)];
+    scroll.showsVerticalScrollIndicator = YES;
+    scroll.alwaysBounceVertical = YES;
+
     NSArray<NSDictionary *> *toggleDefs = @[
-        @{@"t": @"绿钞消费反加",         @"d": @"花绿钞改为增加 (moneyCash)",      @"i": @(kFlagSpendCashAdd)},
-        @{@"t": @"金币消费反加",         @"d": @"花金币改为增加 (money)",          @"i": @(kFlagSpendCoinsAdd)},
-        @{@"t": @"活动/赛舟/通行证反加", @"d": @"Event / Regata / SP 消费反加",    @"i": @(kFlagSpendEventAdd)},
-        @{@"t": @"仓库商品消耗不减",     @"d": @"农作物/工厂产品只增不减",         @"i": @(kFlagBarnProdNoDec)},
-        @{@"t": @"建筑与扩地材料不减",   @"d": @"砖/玻璃/钉/锤/油漆等不扣",        @"i": @(kFlagBarnMatNoDec)},
-        @{@"t": @"绕过重签检测与反作弊", @"d": @"过 SC_Info/签名检测 + 阻断上报",  @"i": @(kFlagBypassAC)},
+        @{@"t": @"绿钞消费反加",           @"d": @"花绿钞改为增加 (moneyCash)",         @"i": @(kFlagSpendCashAdd)},
+        @{@"t": @"金币消费反加",           @"d": @"花金币改为增加 (money)",             @"i": @(kFlagSpendCoinsAdd)},
+        @{@"t": @"活动/赛舟/通行证反加",   @"d": @"Event / Regata / SP 消费反加",       @"i": @(kFlagSpendEventAdd)},
+        @{@"t": @"仓库商品消耗不减",       @"d": @"农作物/工厂产品只增不减",            @"i": @(kFlagBarnProdNoDec)},
+        @{@"t": @"建筑与扩地材料不减",     @"d": @"砖/玻璃/钉/锤/油漆等不扣",           @"i": @(kFlagBarnMatNoDec)},
+        @{@"t": @"无限仓库容量 (999万)",   @"d": @"仓库上限锁定 9,999,999 (不改档)",    @"i": @(kFlagUnlimBarn)},
+        @{@"t": @"三消/小游戏体力不减",    @"d": @"消耗生命时不扣减 (无限体力)",        @"i": @(kFlagInfLives)},
+        @{@"t": @"金币与绿钞 10 倍收益",   @"d": @"收获/订单/奖励获取自动 x10",         @"i": @(kFlagGain10x)},
+        @{@"t": @"屏蔽反作弊日志上报",     @"d": @"阻断 AntiCheatReport 遥测上报",      @"i": @(kFlagBypassAC)},
     ];
 
     [self.switches removeAllObjects];
-    CGFloat rowY = 6;
+    CGFloat rowY = 4;
     for (NSDictionary *def in toggleDefs) {
         NSInteger idx = [def[@"i"] integerValue];
-        UIView *row = [[UIView alloc] initWithFrame:CGRectMake(14, rowY, w - 28, 48)];
+        UIView *row = [[UIView alloc] initWithFrame:CGRectMake(14, rowY, w - 28, 46)];
         row.backgroundColor = [UIColor colorWithWhite:0.14 alpha:1.0];
         row.layer.cornerRadius = 8;
 
-        UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(10, 6, w - 98, 20)];
+        UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(10, 5, w - 98, 20)];
         lbl.text = def[@"t"];
         lbl.textColor = [UIColor whiteColor];
         lbl.font = [UIFont boldSystemFontOfSize:13];
         [row addSubview:lbl];
 
-        UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(10, 26, w - 98, 16)];
+        UILabel *sub = [[UILabel alloc] initWithFrame:CGRectMake(10, 25, w - 98, 16)];
         sub.text = def[@"d"];
         sub.textColor = [UIColor colorWithWhite:0.66 alpha:1.0];
         sub.font = [UIFont systemFontOfSize:11];
         [row addSubview:sub];
 
-        UISwitch *sw = [[UISwitch alloc] initWithFrame:CGRectMake(w - 28 - 60, 8, 51, 31)];
+        UISwitch *sw = [[UISwitch alloc] initWithFrame:CGRectMake(w - 28 - 60, 7, 51, 31)];
         sw.tag = idx;
         sw.onTintColor = [UIColor colorWithRed:0.18 green:0.75 blue:0.42 alpha:1.0];
         sw.on = (FlagTablePtr()[idx] != 0);
@@ -314,17 +320,19 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
         [row addSubview:sw];
         [self.switches addObject:sw];
 
-        [tp addSubview:row];
-        rowY += 53;
+        [scroll addSubview:row];
+        rowY += 51;
     }
+    scroll.contentSize = CGSizeMake(w, rowY + 4);
+    [tp addSubview:scroll];
 
-    CGFloat halfW = (w - 28 - 8) / 2.0;
-    [tp addSubview:[self makeButtonWithFrame:CGRectMake(14, rowY + 4, halfW, 32)
+    CGFloat btnBarY = pageFrame.size.height - 36;
+    [tp addSubview:[self makeButtonWithFrame:CGRectMake(14, btnBarY, halfW, 32)
                                        title:@"一键全开 (All ON)"
                                        color:[UIColor colorWithRed:0.14 green:0.55 blue:0.36 alpha:1.0]
                                       action:@selector(onAllTogglesOn)]];
-    [tp addSubview:[self makeButtonWithFrame:CGRectMake(14 + halfW + 8, rowY + 4, halfW, 32)
-                                       title:@"仅保留防检测 (Safe)"
+    [tp addSubview:[self makeButtonWithFrame:CGRectMake(14 + halfW + 8, btnBarY, halfW, 32)
+                                       title:@"仅保留防上报 (Safe)"
                                        color:[UIColor colorWithRed:0.62 green:0.22 blue:0.22 alpha:1.0]
                                       action:@selector(onAllTogglesOff)]];
     self.togglesPage = tp;
@@ -334,7 +342,7 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
     UIView *rp = [[UIView alloc] initWithFrame:pageFrame];
     rp.hidden = YES;
 
-    UILabel *status = [[UILabel alloc] initWithFrame:CGRectMake(14, 2, w - 28, 46)];
+    UILabel *status = [[UILabel alloc] initWithFrame:CGRectMake(14, 2, w - 28, 48)];
     status.textColor = [UIColor colorWithRed:0.55 green:0.95 blue:0.65 alpha:1.0];
     status.font = [UIFont monospacedSystemFontOfSize:11.5 weight:UIFontWeightRegular];
     status.numberOfLines = 3;
@@ -343,7 +351,7 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
     [rp addSubview:status];
 
     UISegmentedControl *seg = [[UISegmentedControl alloc] initWithItems:@[@"Add (+)", @"Set (=)"]];
-    seg.frame = CGRectMake(14, 52, w - 28, 26);
+    seg.frame = CGRectMake(14, 54, w - 28, 26);
     seg.selectedSegmentIndex = 0;
     if (@available(iOS 13.0, *)) {
         seg.selectedSegmentTintColor = [UIColor colorWithRed:0.16 green:0.48 blue:0.86 alpha:1.0];
@@ -352,7 +360,7 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
     self.modeControl = seg;
     [rp addSubview:seg];
 
-    UITextField *tf = [[UITextField alloc] initWithFrame:CGRectMake(14, 84, w - 28, 30)];
+    UITextField *tf = [[UITextField alloc] initWithFrame:CGRectMake(14, 86, w - 28, 30)];
     tf.backgroundColor = [UIColor colorWithWhite:0.18 alpha:1.0];
     tf.textColor = [UIColor whiteColor];
     tf.font = [UIFont monospacedSystemFontOfSize:13.5 weight:UIFontWeightMedium];
@@ -368,7 +376,7 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
     NSArray<NSString *> *presets = @[@"10K", @"100K", @"1M", @"10M"];
     CGFloat pw = (w - 28 - 18) / 4.0;
     for (NSInteger i = 0; i < 4; i++) {
-        UIButton *pb = [self makeButtonWithFrame:CGRectMake(14 + i * (pw + 6), 119, pw, 24)
+        UIButton *pb = [self makeButtonWithFrame:CGRectMake(14 + i * (pw + 6), 122, pw, 24)
                                            title:presets[i]
                                            color:[UIColor colorWithWhite:0.24 alpha:1.0]
                                           action:@selector(onPresetTap:)];
@@ -376,9 +384,10 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
         [rp addSubview:pb];
     }
 
-    UIColor *blue  = [UIColor colorWithRed:0.15 green:0.44 blue:0.80 alpha:1.0];
-    UIColor *green = [UIColor colorWithRed:0.14 green:0.55 blue:0.36 alpha:1.0];
-    UIColor *amber = [UIColor colorWithRed:0.68 green:0.46 blue:0.12 alpha:1.0];
+    UIColor *blue   = [UIColor colorWithRed:0.15 green:0.44 blue:0.80 alpha:1.0];
+    UIColor *green  = [UIColor colorWithRed:0.14 green:0.55 blue:0.36 alpha:1.0];
+    UIColor *amber  = [UIColor colorWithRed:0.68 green:0.46 blue:0.12 alpha:1.0];
+    UIColor *purple = [UIColor colorWithRed:0.52 green:0.28 blue:0.74 alpha:1.0];
     NSArray<NSDictionary *> *grid = @[
         @{@"t": @"Coins (金币)",       @"s": @"onCoins",      @"c": amber},
         @{@"t": @"Cash (绿钞)",        @"s": @"onCash",       @"c": green},
@@ -387,7 +396,7 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
         @{@"t": @"Regata (赛舟币)",    @"s": @"onRegataCash", @"c": blue},
         @{@"t": @"SPCash (通行证币)",  @"s": @"onSPCash",     @"c": blue},
     ];
-    CGFloat gy = 149;
+    CGFloat gy = 152;
     for (NSInteger i = 0; i < (NSInteger)grid.count; i++) {
         NSInteger col = i % 2, row = i / 2;
         NSDictionary *item = grid[i];
@@ -397,7 +406,7 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
                                           action:NSSelectorFromString(item[@"s"])]];
     }
 
-    CGFloat cy = gy + 3 * 34 + 4;
+    CGFloat cy = gy + 3 * 34 + 6;
     UITextField *ck = [[UITextField alloc] initWithFrame:CGRectMake(14, cy, w - 28, 28)];
     ck.backgroundColor = [UIColor colorWithWhite:0.18 alpha:1.0];
     ck.textColor = [UIColor whiteColor];
@@ -405,22 +414,22 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
     ck.layer.cornerRadius = 6;
     ck.autocorrectionType = UITextAutocorrectionTypeNo;
     ck.autocapitalizationType = UITextAutocapitalizationTypeNone;
-    ck.text = @"nailCounter";
+    ck.text = @"nailMatCounter";
     ck.delegate = self;
     ck.leftView = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 8, 28)];
     ck.leftViewMode = UITextFieldViewModeAlways;
     self.customKeyField = ck;
     [rp addSubview:ck];
 
-    [rp addSubview:[self makeButtonWithFrame:CGRectMake(14, cy + 33, halfW, 28)
+    [rp addSubview:[self makeButtonWithFrame:CGRectMake(14, cy + 34, halfW, 28)
                                        title:@"Read Key"
                                        color:[UIColor colorWithWhite:0.28 alpha:1.0]
                                       action:@selector(onCustomRead)]];
-    [rp addSubview:[self makeButtonWithFrame:CGRectMake(14 + halfW + 8, cy + 33, halfW, 28)
+    [rp addSubview:[self makeButtonWithFrame:CGRectMake(14 + halfW + 8, cy + 34, halfW, 28)
                                        title:@"Apply Key"
-                                       color:[UIColor colorWithRed:0.55 green:0.26 blue:0.75 alpha:1.0]
+                                       color:purple
                                       action:@selector(onCustomApply)]];
-    [rp addSubview:[self makeButtonWithFrame:CGRectMake(14, cy + 66, w - 28, 28)
+    [rp addSubview:[self makeButtonWithFrame:CGRectMake(14, cy + 68, w - 28, 28)
                                        title:@"Refresh Balance (刷新)"
                                        color:[UIColor colorWithWhite:0.22 alpha:1.0]
                                       action:@selector(refreshStatus)]];
@@ -428,12 +437,44 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
     self.resourcesPage = rp;
     [panel addSubview:rp];
 
+    // ================= Page 3: Quick Supply Kits =================
+    UIView *kp = [[UIView alloc] initWithFrame:pageFrame];
+    kp.hidden = YES;
+
+    UILabel *kHint = [[UILabel alloc] initWithFrame:CGRectMake(14, 4, w - 28, 34)];
+    kHint.text = @"点击即刻发放常用物资与豪包（直接写入 DataMap，立即生效）";
+    kHint.textColor = [UIColor colorWithWhite:0.75 alpha:1.0];
+    kHint.font = [UIFont systemFontOfSize:11.5];
+    kHint.numberOfLines = 2;
+    [kp addSubview:kHint];
+
+    NSArray<NSDictionary *> *kits = @[
+        @{@"t": @"一键富豪包 (金币+10M & 绿钞+1M)",     @"s": @"onKitRich",     @"c": amber},
+        @{@"t": @"仓库升级三件套 +100 (钉/锤/红油漆)",   @"s": @"onKitBarnUp",   @"c": green},
+        @{@"t": @"全套金属锭 +100 (铜/银/金/白金锭)",   @"s": @"onKitBullions", @"c": blue},
+        @{@"t": @"幸运屋四叶草 +100 (cloverCounter)",   @"s": @"onKitClover",   @"c": purple},
+        @{@"t": @"三消体力补满 +50 (match3Life)",       @"s": @"onKitLives",    @"c": [UIColor colorWithRed:0.74 green:0.24 blue:0.36 alpha:1.0]},
+        @{@"t": @"宝石与礼券 +100 (gems / coupons)",    @"s": @"onKitGems",     @"c": [UIColor colorWithRed:0.12 green:0.56 blue:0.64 alpha:1.0]},
+        @{@"t": @"活动/赛舟/通行证币各 +100K",          @"s": @"onKitEvents",   @"c": [UIColor colorWithRed:0.28 green:0.42 blue:0.72 alpha:1.0]},
+    ];
+    CGFloat ky = 44;
+    for (NSDictionary *k in kits) {
+        [kp addSubview:[self makeButtonWithFrame:CGRectMake(14, ky, w - 28, 40)
+                                           title:k[@"t"]
+                                           color:k[@"c"]
+                                          action:NSSelectorFromString(k[@"s"])]];
+        ky += 47;
+    }
+
+    self.kitsPage = kp;
+    [panel addSubview:kp];
+
     // Bottom Toast bar
     UILabel *toast = [[UILabel alloc] initWithFrame:CGRectMake(14, h - 28, w - 28, 20)];
     toast.textColor = [UIColor colorWithRed:1.0 green:0.86 blue:0.40 alpha:1.0];
     toast.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightMedium];
     toast.textAlignment = NSTextAlignmentCenter;
-    toast.text = @"v3.1 Ready | Anti-Tamper Bypass ON";
+    toast.text = @"v4.0 Ready | 9 Toggles + Kits";
     self.toastLabel = toast;
     [panel addSubview:toast];
 
@@ -444,12 +485,13 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
 // ================= Actions =================
 
 - (void)onTabChanged:(UISegmentedControl *)sender {
-    BOOL showToggles = (sender.selectedSegmentIndex == 0);
-    self.togglesPage.hidden = !showToggles;
-    self.resourcesPage.hidden = showToggles;
+    NSInteger idx = sender.selectedSegmentIndex;
+    self.togglesPage.hidden   = (idx != 0);
+    self.resourcesPage.hidden = (idx != 1);
+    self.kitsPage.hidden      = (idx != 2);
     [self.amountField resignFirstResponder];
     [self.customKeyField resignFirstResponder];
-    if (!showToggles) [self refreshStatus];
+    if (idx == 1) [self refreshStatus];
 }
 
 - (void)onToggleSwitch:(UISwitch *)sw {
@@ -462,7 +504,7 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
         [sw setOn:YES animated:YES];
         [self setFlag:sw.tag enabled:YES persist:YES];
     }
-    [self showToast:@"All Features -> ON"];
+    [self showToast:@"All 9 Features -> ON"];
 }
 
 - (void)onAllTogglesOff {
@@ -471,7 +513,7 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
         [sw setOn:keep animated:YES];
         [self setFlag:sw.tag enabled:keep persist:YES];
     }
-    [self showToast:@"Cheats OFF (Anti-Tamper ON)"];
+    [self showToast:@"Cheats OFF (Anti-Report ON)"];
 }
 
 - (BOOL)textFieldShouldReturn:(UITextField *)textField {
@@ -584,11 +626,56 @@ static inline int64_t TSApplyValue(const char *key, int64_t amount, BOOL setMode
     [self showToast:[NSString stringWithFormat:@"%@ -> %lld", k, next]];
 }
 
+// ================= Quick Kits =================
+
+- (void)onKitRich {
+    TSApplyValue("money",     10000000, NO);
+    TSApplyValue("moneyCash", 1000000,  NO);
+    [self showToast:@"富豪包已发放: +10M Coins, +1M Cash"];
+}
+
+- (void)onKitBarnUp {
+    TSApplyValue("nailMatCounter",     100, NO);
+    TSApplyValue("hammerMatCounter",   100, NO);
+    TSApplyValue("paintRedMatCounter", 100, NO);
+    [self showToast:@"仓库升级三件套各 +100"];
+}
+
+- (void)onKitBullions {
+    TSApplyValue("BronzeBullionCounter",   100, NO);
+    TSApplyValue("SilverBullionCounter",   100, NO);
+    TSApplyValue("GoldBullionCounter",     100, NO);
+    TSApplyValue("PlatinumBullionCounter", 100, NO);
+    [self showToast:@"铜/银/金/白金锭各 +100"];
+}
+
+- (void)onKitClover {
+    int64_t v = TSApplyValue("cloverCounter", 100, NO);
+    [self showToast:[NSString stringWithFormat:@"四叶草 +100 (当前: %lld)", v]];
+}
+
+- (void)onKitLives {
+    int64_t v = TSApplyValue("match3LifeCounter", 50, NO);
+    [self showToast:[NSString stringWithFormat:@"三消体力 +50 (当前: %lld)", v]];
+}
+
+- (void)onKitGems {
+    TSApplyValue("gemsCounter",    100, NO);
+    TSApplyValue("couponsCounter", 100, NO);
+    [self showToast:@"宝石与礼券各 +100"];
+}
+
+- (void)onKitEvents {
+    TSApplyValue("EventCash",  100000, NO);
+    TSApplyValue("RegataCash", 100000, NO);
+    TSApplyValue("SPCash",     100000, NO);
+    [self showToast:@"活动/赛舟/通行证币各 +100K"];
+}
+
 @end
 
 __attribute__((constructor))
 static void TownshipModEntry(void) {
-    // Restore persisted switch states immediately before gameplay/checks start
     [[TSModMenuController shared] restoreSavedFlags];
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3.0 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
